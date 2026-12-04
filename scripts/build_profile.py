@@ -315,20 +315,6 @@ def levels(days):
     return {d: 0 if c == 0 else 1 + sum(c > t for t in q) for d, c in days}
 
 
-def active_since(days, max_gap=28):
-    """First day of the month in which the current run of activity began.
-    A run continues as long as no gap between contributions is longer than max_gap days."""
-    hits = [d for d, c in days if c]
-    if not hits:
-        return days[-1][0].replace(day=1)
-    start = hits[-1]
-    for d in reversed(hits[:-1]):
-        if (start - d).days > max_gap:
-            break
-        start = d
-    return start.replace(day=1)
-
-
 def activity(theme, days):
     T = THEMES[theme]
     last = days[-1][0]
@@ -348,19 +334,18 @@ def activity(theme, days):
         xs.append(x)
         x += max(measure(num, "serif", 44), measure(cap, "sans", 12, TRACK)) + 44
 
-    # Heatmap: solid from the month the current run of activity began, with a few weeks fading out before it.
+    # Heatmap: as many recent weeks as fit. Weeks with contributions are solid; empty weeks fade with their
+    # distance from the nearest active week, so long quiet stretches all but disappear.
     lv = levels(days)
     shades = [T["secondary"]] + [(T["primary"][0], o) for o in (.3, .52, .76, 1)]
-    FADE = 5
-    solid_from = active_since(days)
-    solid_sun = solid_from - timedelta(days=(solid_from.weekday() + 1) % 7)
-    grid_first = max(days[0][0], solid_sun - timedelta(weeks=FADE))
-    grid_first -= timedelta(days=(grid_first.weekday() + 1) % 7)
-    fade_cols = (solid_sun - grid_first).days // 7
-    ncols = (last - grid_first).days // 7 + 1
     avail = W - PAD - (x - 44 + 36)
+    ncols = max(8, min(53, int((avail + 3) / 14.5)))
     pitch = min(16.0, (avail + 3) / ncols)
     cell = pitch - 3
+    radius = cell * .34
+    grid_first = last - timedelta(days=(last.weekday() + 1) % 7) - timedelta(weeks=ncols - 1)
+    grid_first = max(grid_first, days[0][0] - timedelta(days=(days[0][0].weekday() + 1) % 7))
+    ncols = (last - grid_first).days // 7 + 1
 
     mid = gy0 + (7 * pitch - 3) / 2           # figures sit centred against the heatmap
     st = [txt(sx, mid + 6, num, "serif", 44, T["primary"] if k == 0 else T["fg"])
@@ -369,31 +354,42 @@ def activity(theme, days):
     b.append(g(.08, "".join(st)))
     gx0 = W - PAD - (ncols * pitch - 3)
 
-    cols = {}
+    cols, active_cols, col_month = {}, set(), {}
     for d, cnt in days:
         if d < grid_first:
             continue
         wk, row = (d - grid_first).days // 7, (d.weekday() + 1) % 7
+        if cnt:
+            active_cols.add(wk)
+        col_month[wk] = (d.year, d.month)     # month of the column's last day
         cls = ' class="pulse"' if d == last and cnt else ""
         cols.setdefault(wk, []).append(f'<rect{cls} x="{gx0 + wk*pitch:.1f}" y="{gy0 + row*pitch:.1f}" '
-                                       f'width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(shades[lv[d]])}/>')
+                                       f'width="{cell:.1f}" height="{cell:.1f}" rx="{radius:.1f}" {paint(shades[lv[d]])}/>')
+
+    def opacity(wk):
+        if not active_cols:
+            return 1.0
+        dist = min(abs(wk - a) for a in active_cols)
+        return {0: 1.0, 1: .55, 2: .22}.get(dist, .04)
+
     grid = []
     for wk, v in sorted(cols.items()):
-        op = ((wk + 1) / (fade_cols + 1)) ** 1.4 if wk < fade_cols else 1
-        inner = f'<g class="c" style="animation-delay:{.2 + wk * .025:.3f}s">{"".join(v)}</g>'
+        op = opacity(wk)
+        inner = f'<g class="c" style="animation-delay:{.2 + wk * .02:.3f}s">{"".join(v)}</g>'
         grid.append(f'<g opacity="{op:.2f}">{inner}</g>' if op < 1 else inner)
 
-    labels, last_x = [], -99
-    for d, _ in days:
-        if d.day == 1 and d >= solid_from:
-            lx_ = gx0 + ((d - grid_first).days // 7) * pitch
-            name = MONTHS[d.month - 1]
-            anchor = "start"
-            if lx_ + measure(name, "sans", 11) > W - PAD:
-                lx_, anchor = W - PAD, "end"
-            if lx_ - last_x >= 30:
-                labels.append(txt(lx_, gy0 - 10, name, "sans", 11, T["text_muted"], anchor))
-                last_x = lx_
+    labels, seen, last_x = [], set(), -99
+    for wk in sorted(cols):
+        ym = col_month[wk]
+        if ym in seen or wk not in active_cols:     # label months by their active weeks only
+            continue
+        seen.add(ym)
+        lx_, name, anchor = gx0 + wk * pitch, MONTHS[ym[1] - 1], "start"
+        if lx_ + measure(name, "sans", 11) > W - PAD:
+            lx_, anchor = W - PAD, "end"
+        if lx_ - last_x >= 30:
+            labels.append(txt(lx_, gy0 - 10, name, "sans", 11, T["text_muted"], anchor))
+            last_x = lx_
     b.append(g(.16, "".join(labels)) + "".join(grid))
 
     ly = gy0 + 7 * pitch + 34
@@ -402,15 +398,14 @@ def activity(theme, days):
     lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * pitch + 3
     leg.append(txt(lx - 8, ly + 8, "less", "sans", 11, T["text_muted"], "end"))
     for k, sh in enumerate(shades):
-        leg.append(f'<rect x="{lx + k*pitch:.1f}" y="{ly + 9 - cell:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(sh)}/>')
+        leg.append(f'<rect x="{lx + k*pitch:.1f}" y="{ly + 9 - cell:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="{radius:.1f}" {paint(sh)}/>')
     now = datetime.now(timezone.utc).date()
     leg.append(txt(PAD, ly + 8, f"updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
     b.append(g(.3, "".join(leg)))
 
     css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .5s ease-out both}"
     aria = (f"GitHub activity for the last 12 months: {total} contributions over {active} active days. "
-            f"Busiest day {best_day.isoformat()} with {best}. Heatmap of recent activity since "
-            f"{MONTHS[solid_from.month-1]} {solid_from.year}.")
+            f"Busiest day {best_day.isoformat()} with {best}. Heatmap of recent weeks, with quiet weeks faded.")
     svg("activity", theme, int(ly + 44), "".join(b), aria, ["serif", "sans", "sans500"], css)
 
 try:
