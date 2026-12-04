@@ -270,6 +270,7 @@ def talk(theme):
 
 # ---------------------------------------------------------------- activity (public GitHub calendars)
 MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+QUIET_WEEKS = 4  # a gap this many weeks long or longer ends a run of activity
 
 
 def sources():
@@ -334,8 +335,9 @@ def activity(theme, days):
         xs.append(x)
         x += max(measure(num, "serif", 44), measure(cap, "sans", 12, TRACK)) + 44
 
-    # Heatmap: as many recent weeks as fit. Weeks with contributions are solid; empty weeks fade with their
-    # distance from the nearest active week, so long quiet stretches all but disappear.
+    # Heatmap: as many recent weeks as fit. It is solid from the start of the current run of activity (the
+    # first active week after the last quiet stretch of QUIET_WEEKS or more); every week before that is drawn
+    # empty and fades out towards the left edge, so older activity and the dormancy are both hidden.
     lv = levels(days)
     shades = [T["secondary"]] + [(T["primary"][0], o) for o in (.3, .52, .76, 1)]
     avail = W - PAD - (x - 44 + 36)
@@ -354,23 +356,35 @@ def activity(theme, days):
     b.append(g(.08, "".join(st)))
     gx0 = W - PAD - (ncols * pitch - 3)
 
-    cols, active_cols, col_month = {}, set(), {}
+    active_cols, col_month = set(), {}
+    for d, cnt in days:
+        if d >= grid_first:
+            wk = (d - grid_first).days // 7
+            col_month[wk] = (d.year, d.month)  # month of the column's last day
+            if cnt:
+                active_cols.add(wk)
+    # Walk back from the newest active week until a gap of QUIET_WEEKS or more empty weeks.
+    start = 0
+    if active_cols:
+        run = sorted(active_cols)
+        start = run[-1]
+        for a in reversed(run[:-1]):
+            if start - a - 1 >= QUIET_WEEKS:
+                break
+            start = a
+
+    cols = {}
     for d, cnt in days:
         if d < grid_first:
             continue
         wk, row = (d - grid_first).days // 7, (d.weekday() + 1) % 7
-        if cnt:
-            active_cols.add(wk)
-        col_month[wk] = (d.year, d.month)     # month of the column's last day
+        shade = shades[lv[d]] if wk >= start else shades[0]
         cls = ' class="pulse"' if d == last and cnt else ""
         cols.setdefault(wk, []).append(f'<rect{cls} x="{gx0 + wk*pitch:.1f}" y="{gy0 + row*pitch:.1f}" '
-                                       f'width="{cell:.1f}" height="{cell:.1f}" rx="{radius:.1f}" {paint(shades[lv[d]])}/>')
+                                       f'width="{cell:.1f}" height="{cell:.1f}" rx="{radius:.1f}" {paint(shade)}/>')
 
     def opacity(wk):
-        if not active_cols:
-            return 1.0
-        dist = min(abs(wk - a) for a in active_cols)
-        return {0: 1.0, 1: .55, 2: .22}.get(dist, .04)
+        return 1.0 if wk >= start else .45 * .62 ** (start - wk - 1)
 
     grid = []
     for wk, v in sorted(cols.items()):
@@ -381,7 +395,7 @@ def activity(theme, days):
     labels, seen, last_x = [], set(), -99
     for wk in sorted(cols):
         ym = col_month[wk]
-        if ym in seen or wk not in active_cols:     # label months by their active weeks only
+        if ym in seen or wk < start or wk not in active_cols:   # label months by their active weeks only
             continue
         seen.add(ym)
         lx_, name, anchor = gx0 + wk * pitch, MONTHS[ym[1] - 1], "start"
