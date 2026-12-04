@@ -1,0 +1,40 @@
+name: Refresh profile images
+
+# Rebuilds assets/profile/ once a day so the activity calendar stays current.
+# The calendar is read from the public, signed-out contributions page; no token is used for it.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["scripts/**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-profile
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install fonttools==4.60.2 brotli==1.2.1
+      - run: python scripts/build_profile.py
+      - name: Commit if the images changed
+        run: |
+          git add assets/profile
+          if git diff --cached --quiet; then
+            echo "No changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh profile images"
+          git push
