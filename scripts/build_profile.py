@@ -307,6 +307,31 @@ def fetch_contributions():
     return sorted(total.items())
 
 
+def fetch_repo_count():
+    """Repositories owned across the accounts, private ones included, as a single number. Only the count is
+    used; no repository names or details are read into the images. REPO_TOKENS holds one read-only token per
+    account (comma-separated). Without it, the public repository counts of the source accounts are summed."""
+    import json
+    tokens = [t.strip() for t in os.environ.get("REPO_TOKENS", "").split(",") if t.strip()]
+    def get(url, token=None):
+        h = {"Accept": "application/vnd.github+json", "User-Agent": "profile-readme-builder"}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30))
+    if not tokens:
+        return sum(get(f"https://api.github.com/users/{u}")["public_repos"] for u in sources())
+    ids = set()
+    for token in tokens:
+        page = 1
+        while True:
+            batch = get(f"https://api.github.com/user/repos?affiliation=owner&per_page=100&page={page}", token)
+            ids.update(r["id"] for r in batch)
+            if len(batch) < 100:
+                break
+            page += 1
+    return len(ids)
+
+
 def levels(days):
     """0-4 shading from quartiles of the non-zero days, as GitHub does for a single calendar."""
     nz = sorted(c for _, c in days if c)
@@ -316,7 +341,7 @@ def levels(days):
     return {d: 0 if c == 0 else 1 + sum(c > t for t in q) for d, c in days}
 
 
-def activity(theme, days):
+def activity(theme, days, repos):
     T = THEMES[theme]
     last = days[-1][0]
     total = sum(c for _, c in days)
@@ -329,7 +354,7 @@ def activity(theme, days):
     # One row: three figures on the left, the recent heatmap on the right.
     gy0 = 116                                  # top of the heatmap
     stats = [(f"{total:,}", "contributions"), (str(active), "active days"),
-             (str(best), f"busiest day · {best_day.day} {MONTHS[best_day.month-1]}")]
+             (str(best), f"busiest day · {best_day.day} {MONTHS[best_day.month-1]}"), (str(repos), "repositories")]
     xs, x = [], PAD
     for num, cap in stats:
         xs.append(x)
@@ -392,7 +417,7 @@ def activity(theme, days):
         inner = f'<g class="c" style="animation-delay:{.2 + wk * .02:.3f}s">{"".join(v)}</g>'
         grid.append(f'<g opacity="{op:.2f}">{inner}</g>' if op < 1 else inner)
 
-    labels, seen, last_x = [], set(), -99
+    labels, seen, next_x = [], set(), -99
     for wk in sorted(cols):
         ym = col_month[wk]
         if ym in seen or wk < start or wk not in active_cols:   # label months by their active weeks only
@@ -401,9 +426,9 @@ def activity(theme, days):
         lx_, name, anchor = gx0 + wk * pitch, MONTHS[ym[1] - 1], "start"
         if lx_ + measure(name, "sans", 11) > W - PAD:
             lx_, anchor = W - PAD, "end"
-        if lx_ - last_x >= 30:
+        if lx_ >= next_x:                      # leave room for the previous label
             labels.append(txt(lx_, gy0 - 10, name, "sans", 11, T["text_muted"], anchor))
-            last_x = lx_
+            next_x = lx_ + measure(name, "sans", 11) + 6
     b.append(g(.16, "".join(labels)) + "".join(grid))
 
     ly = gy0 + 7 * pitch + 34
@@ -419,7 +444,7 @@ def activity(theme, days):
 
     css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .5s ease-out both}"
     aria = (f"GitHub activity for the last 12 months: {total} contributions over {active} active days. "
-            f"Busiest day {best_day.isoformat()} with {best}. Heatmap of recent weeks, with quiet weeks faded.")
+            f"Busiest day {best_day.isoformat()} with {best}. {repos} repositories. Heatmap of recent weeks, with quiet weeks faded.")
     svg("activity", theme, int(ly + 44), "".join(b), aria, ["serif", "sans", "sans500"], css)
 
 try:
@@ -428,11 +453,18 @@ except Exception as exc:  # keep the last good activity images rather than publi
     # Only the error type is printed, so account names never reach the public run logs.
     print(f"activity: skipped, could not read a contribution calendar ({type(exc).__name__})", file=sys.stderr)
     DAYS = None
+try:
+    REPOS = fetch_repo_count()
+except Exception as exc:  # e.g. an expired token: keep the last good images and fail the run so it is noticed
+    print(f"activity: skipped, could not count repositories ({type(exc).__name__})", file=sys.stderr)
+    REPOS = None
 
 for th in THEMES:
     hero(th)
     skills(th)
-    if DAYS:
-        activity(th, DAYS)
+    if DAYS and REPOS is not None:
+        activity(th, DAYS, REPOS)
     talk(th)
 print("\n".join(f"{p.name} {p.stat().st_size}" for p in sorted(OUT.iterdir())))
+if DAYS is None or REPOS is None:
+    sys.exit(1)

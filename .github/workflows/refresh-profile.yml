@@ -29,6 +29,7 @@ jobs:
       - run: python scripts/build_profile.py
         env:
           CONTRIBUTION_SOURCES: ${{ secrets.CONTRIBUTION_SOURCES }}
+          REPO_TOKENS: ${{ secrets.REPO_TOKENS }}
       - name: Commit if the images changed
         run: |
           git add assets/profile
