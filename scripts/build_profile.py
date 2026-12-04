@@ -80,7 +80,7 @@ CTA_META = "on-site in london, hybrid or remote"
 
 ALL_TEXT = "".join([HERO_LABEL, HERO_RIGHT, NAME, *INTRO, *BADGES, *(a + b for a, b in SKILLS),
                     CTA_LABEL, CTA_HEAD, CTA_BODY, CTA_BUTTON, CTA_META, "skills & capabilities", "0123456789 ",
-                    "activity public github contributions, last 12 months less more updated active days only months "
+                    "activity public github contributions, last 12 months less more updated active days "
                     "busiest day streak in a row janfebmaraprmayjunjulaugsepoctnovdec"])
 
 
@@ -341,51 +341,43 @@ def activity(theme, days):
     b.append(g(.08, "".join(st)))
     b.append(g(.16, f'<rect x="{PAD}" y="180" width="{W-2*PAD}" height="1" {paint(T["border"])}/>'))
 
-    # Only months with at least one contribution, each drawn as its own small calendar.
+    # Full 12-month heatmap, Sunday-first columns like GitHub, shaded from the combined counts.
     lv = levels(days)
-    by_month = {}
-    for d, c in days:
-        by_month.setdefault((d.year, d.month), []).append((d, c))
-    months = [(ym, ds) for ym, ds in sorted(by_month.items()) if any(c for _, c in ds)]
-    n = len(months) or 1
-    rows_of = -(-n // 6)                      # up to 6 months per row
-    per_row = -(-n // rows_of)
-    gap = 22
-    pitch = min(26.0, (W - 2 * PAD - (per_row - 1) * gap + 4) / (per_row * 6))
-    cell = pitch - 4
-    block_w = 6 * pitch - 4
+    first = days[0][0]
+    weeks = (last - first).days // 7 + 1
+    pitch = (W - 2 * PAD + 3) / weeks
+    cell, gy0 = pitch - 3, 226
     shades = [T["secondary"]] + [(T["primary"][0], o) for o in (.3, .52, .76, 1)]
-    head_h, block_h = 24, 7 * pitch - 4
-    y0 = 212
-    parts, show_year = [], len({y for (y, _), _ in months}) > 1
-    for k, ((yr, mo), ds) in enumerate(months):
-        r, c = divmod(k, per_row)
-        bx, by = PAD + c * (block_w + gap), y0 + r * (head_h + block_h + 26)
-        name = MONTHS[mo - 1] + (f" {str(yr)[2:]}" if show_year else "")
-        mtotal = sum(cnt for _, cnt in ds)
-        cells = [txt(bx, by + 12, name, "sans500", 12, T["fg"], track=TRACK),
-                 txt(bx + block_w, by + 12, f"{mtotal:,}", "sans", 11, T["text_muted"], "end")]
-        lead = (date(yr, mo, 1).weekday() + 1) % 7          # Sunday-first columns, like GitHub
-        for d, cnt in ds:
-            pos = lead + d.day - 1
-            x, y = bx + (pos // 7) * pitch, by + head_h + (pos % 7) * pitch
-            cls = ' class="pulse"' if d == last and cnt else ""
-            cells.append(f'<rect{cls} x="{x:.1f}" y="{y:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="3" {paint(shades[lv[d]])}/>')
-        parts.append(f'<g class="c" style="animation-delay:{.2 + k * .07:.2f}s">{"".join(cells)}</g>')
-    b.append("".join(parts))
+    months, last_label = [], -9
+    for d, _ in days:
+        if d.day == 1:
+            wk = (d - first).days // 7
+            if wk - last_label >= 3 and wk < weeks - 1:
+                months.append(txt(PAD + wk * pitch, gy0 - 10, MONTHS[d.month - 1], "sans", 11, T["text_muted"]))
+                last_label = wk
+    cols = {}
+    for d, cnt in days:
+        wk, row = (d - first).days // 7, (d.weekday() + 1) % 7
+        x, y = PAD + wk * pitch, gy0 + row * pitch
+        cls = ' class="pulse"' if d == last and cnt else ""
+        cols.setdefault(wk, []).append(f'<rect{cls} x="{x:.1f}" y="{y:.1f}" width="{cell:.1f}" height="{cell:.1f}" '
+                                       f'rx="2" {paint(shades[lv[d]])}/>')
+    grid = "".join(f'<g class="c" style="animation-delay:{.2 + wk * .012:.3f}s">{"".join(v)}</g>'
+                   for wk, v in sorted(cols.items()))
+    b.append(g(.16, "".join(months)) + grid)
 
-    ly = y0 + rows_of * (head_h + block_h + 26) + 6
+    ly = gy0 + 7 * pitch + 22
     leg = [txt(W - PAD, ly, "more", "sans", 11, T["text_muted"], "end")]
-    lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * 15
+    lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * (cell + 3)
     leg.append(txt(lx - 8, ly, "less", "sans", 11, T["text_muted"], "end"))
     for k, sh in enumerate(shades):
-        leg.append(f'<rect x="{lx + k*15:.1f}" y="{ly-11:.1f}" width="12" height="12" rx="2" {paint(sh)}/>')
+        leg.append(f'<rect x="{lx + k*(cell+3):.1f}" y="{ly-cell+1:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(sh)}/>')
     now = datetime.now(timezone.utc).date()
-    leg.append(txt(PAD, ly, f"active months only · updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
+    leg.append(txt(PAD, ly, f"updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
     b.append(g(.3, "".join(leg)))
 
-    css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .6s ease-out both}"
-    aria = (f"GitHub activity for the last 12 months, showing active months only: {total} contributions over "
+    css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .5s ease-out both}"
+    aria = (f"GitHub activity for the last 12 months: {total} contributions over "
             f"{active} active days. Busiest day {best_day.isoformat()} with {best}. Current streak {streak} days.")
     svg("activity", theme, int(ly + 40), "".join(b), aria, ["serif", "sans", "sans500"], css)
 
