@@ -16,7 +16,7 @@ import os
 import re
 import sys
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -315,71 +315,103 @@ def levels(days):
     return {d: 0 if c == 0 else 1 + sum(c > t for t in q) for d, c in days}
 
 
+def active_since(days, max_gap=28):
+    """First day of the month in which the current run of activity began.
+    A run continues as long as no gap between contributions is longer than max_gap days."""
+    hits = [d for d, c in days if c]
+    if not hits:
+        return days[-1][0].replace(day=1)
+    start = hits[-1]
+    for d in reversed(hits[:-1]):
+        if (start - d).days > max_gap:
+            break
+        start = d
+    return start.replace(day=1)
+
+
 def activity(theme, days):
     T = THEMES[theme]
     last = days[-1][0]
     total = sum(c for _, c in days)
     active = sum(1 for _, c in days if c)
     best_day, best = max(days, key=lambda x: (x[1], x[0]))
-    streak, i = 0, len(days) - 1
-    if days[i][1] == 0:          # today not counted yet, so start from yesterday
-        i -= 1
-    while i >= 0 and days[i][1] > 0:
-        streak, i = streak + 1, i - 1
 
     b = [g(0, label(PAD, 64, "activity", T)
            + txt(W - PAD, 64, "github contributions, last 12 months", "sans", 13, T["text_muted"], "end", TRACK_WIDE))]
-    stats = [(f"{total:,}", "contributions"), (str(active), "active days"),
-             (str(best), f"busiest day · {best_day.day} {MONTHS[best_day.month-1]}"),
-             (str(streak), "days in a row")]
-    col = (W - 2 * PAD) / len(stats)
-    st = []
-    for k, (num, cap) in enumerate(stats):
-        x = PAD + k * col
-        st.append(txt(x, 128, num, "serif", 44, T["primary"] if k == 0 else T["fg"])
-                  + txt(x + 1, 152, cap, "sans", 12, T["text_muted"], track=TRACK))
-    b.append(g(.08, "".join(st)))
-    b.append(g(.16, f'<rect x="{PAD}" y="180" width="{W-2*PAD}" height="1" {paint(T["border"])}/>'))
 
-    # Full 12-month heatmap, Sunday-first columns like GitHub, shaded from the combined counts.
+    # One row: three figures on the left, the recent heatmap on the right.
+    gy0 = 116                                  # top of the heatmap
+    stats = [(f"{total:,}", "contributions"), (str(active), "active days"),
+             (str(best), f"busiest day · {best_day.day} {MONTHS[best_day.month-1]}")]
+    xs, x = [], PAD
+    for num, cap in stats:
+        xs.append(x)
+        x += max(measure(num, "serif", 44), measure(cap, "sans", 12, TRACK)) + 44
+
+    # Heatmap: solid from the month the current run of activity began, with a few weeks fading out before it.
     lv = levels(days)
-    first = days[0][0]
-    weeks = (last - first).days // 7 + 1
-    pitch = (W - 2 * PAD + 3) / weeks
-    cell, gy0 = pitch - 3, 226
     shades = [T["secondary"]] + [(T["primary"][0], o) for o in (.3, .52, .76, 1)]
-    months, last_label = [], -9
-    for d, _ in days:
-        if d.day == 1:
-            wk = (d - first).days // 7
-            if wk - last_label >= 3 and wk < weeks - 1:
-                months.append(txt(PAD + wk * pitch, gy0 - 10, MONTHS[d.month - 1], "sans", 11, T["text_muted"]))
-                last_label = wk
+    FADE = 5
+    solid_from = active_since(days)
+    solid_sun = solid_from - timedelta(days=(solid_from.weekday() + 1) % 7)
+    grid_first = max(days[0][0], solid_sun - timedelta(weeks=FADE))
+    grid_first -= timedelta(days=(grid_first.weekday() + 1) % 7)
+    fade_cols = (solid_sun - grid_first).days // 7
+    ncols = (last - grid_first).days // 7 + 1
+    avail = W - PAD - (x - 44 + 36)
+    pitch = min(16.0, (avail + 3) / ncols)
+    cell = pitch - 3
+
+    mid = gy0 + (7 * pitch - 3) / 2           # figures sit centred against the heatmap
+    st = [txt(sx, mid + 6, num, "serif", 44, T["primary"] if k == 0 else T["fg"])
+          + txt(sx + 1, mid + 30, cap, "sans", 12, T["text_muted"], track=TRACK)
+          for k, (sx, (num, cap)) in enumerate(zip(xs, stats))]
+    b.append(g(.08, "".join(st)))
+    gx0 = W - PAD - (ncols * pitch - 3)
+
     cols = {}
     for d, cnt in days:
-        wk, row = (d - first).days // 7, (d.weekday() + 1) % 7
-        x, y = PAD + wk * pitch, gy0 + row * pitch
+        if d < grid_first:
+            continue
+        wk, row = (d - grid_first).days // 7, (d.weekday() + 1) % 7
         cls = ' class="pulse"' if d == last and cnt else ""
-        cols.setdefault(wk, []).append(f'<rect{cls} x="{x:.1f}" y="{y:.1f}" width="{cell:.1f}" height="{cell:.1f}" '
-                                       f'rx="2" {paint(shades[lv[d]])}/>')
-    grid = "".join(f'<g class="c" style="animation-delay:{.2 + wk * .012:.3f}s">{"".join(v)}</g>'
-                   for wk, v in sorted(cols.items()))
-    b.append(g(.16, "".join(months)) + grid)
+        cols.setdefault(wk, []).append(f'<rect{cls} x="{gx0 + wk*pitch:.1f}" y="{gy0 + row*pitch:.1f}" '
+                                       f'width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(shades[lv[d]])}/>')
+    grid = []
+    for wk, v in sorted(cols.items()):
+        op = ((wk + 1) / (fade_cols + 1)) ** 1.4 if wk < fade_cols else 1
+        inner = f'<g class="c" style="animation-delay:{.2 + wk * .025:.3f}s">{"".join(v)}</g>'
+        grid.append(f'<g opacity="{op:.2f}">{inner}</g>' if op < 1 else inner)
 
-    ly = gy0 + 7 * pitch + 22
-    leg = [txt(W - PAD, ly, "more", "sans", 11, T["text_muted"], "end")]
-    lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * (cell + 3)
-    leg.append(txt(lx - 8, ly, "less", "sans", 11, T["text_muted"], "end"))
+    labels, last_x = [], -99
+    for d, _ in days:
+        if d.day == 1 and d >= solid_from:
+            lx_ = gx0 + ((d - grid_first).days // 7) * pitch
+            name = MONTHS[d.month - 1]
+            anchor = "start"
+            if lx_ + measure(name, "sans", 11) > W - PAD:
+                lx_, anchor = W - PAD, "end"
+            if lx_ - last_x >= 30:
+                labels.append(txt(lx_, gy0 - 10, name, "sans", 11, T["text_muted"], anchor))
+                last_x = lx_
+    b.append(g(.16, "".join(labels)) + "".join(grid))
+
+    ly = gy0 + 7 * pitch + 34
+    leg = [f'<rect x="{PAD}" y="{ly-22}" width="{W-2*PAD}" height="1" {paint(T["border"])}/>',
+           txt(W - PAD, ly + 8, "more", "sans", 11, T["text_muted"], "end")]
+    lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * pitch + 3
+    leg.append(txt(lx - 8, ly + 8, "less", "sans", 11, T["text_muted"], "end"))
     for k, sh in enumerate(shades):
-        leg.append(f'<rect x="{lx + k*(cell+3):.1f}" y="{ly-cell+1:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(sh)}/>')
+        leg.append(f'<rect x="{lx + k*pitch:.1f}" y="{ly + 9 - cell:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(sh)}/>')
     now = datetime.now(timezone.utc).date()
-    leg.append(txt(PAD, ly, f"updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
+    leg.append(txt(PAD, ly + 8, f"updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
     b.append(g(.3, "".join(leg)))
 
     css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .5s ease-out both}"
-    aria = (f"GitHub activity for the last 12 months: {total} contributions over "
-            f"{active} active days. Busiest day {best_day.isoformat()} with {best}. Current streak {streak} days.")
-    svg("activity", theme, int(ly + 40), "".join(b), aria, ["serif", "sans", "sans500"], css)
+    aria = (f"GitHub activity for the last 12 months: {total} contributions over {active} active days. "
+            f"Busiest day {best_day.isoformat()} with {best}. Heatmap of recent activity since "
+            f"{MONTHS[solid_from.month-1]} {solid_from.year}.")
+    svg("activity", theme, int(ly + 44), "".join(b), aria, ["serif", "sans", "sans500"], css)
 
 try:
     DAYS = fetch_contributions()
