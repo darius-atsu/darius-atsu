@@ -80,7 +80,7 @@ CTA_META = "on-site in london, hybrid or remote"
 
 ALL_TEXT = "".join([HERO_LABEL, HERO_RIGHT, NAME, *INTRO, *BADGES, *(a + b for a, b in SKILLS),
                     CTA_LABEL, CTA_HEAD, CTA_BODY, CTA_BUTTON, CTA_META, "skills & capabilities", "0123456789 ",
-                    "activity public github contributions, last 12 months less more updated active days "
+                    "activity public github contributions, last 12 months less more updated active days only months "
                     "busiest day streak in a row janfebmaraprmayjunjulaugsepoctnovdec"])
 
 
@@ -268,45 +268,67 @@ def talk(theme):
     svg("talk", theme, h, "".join(b), aria, ["serif", "sans", "sans500"])
 
 
-# ---------------------------------------------------------------- activity (public GitHub calendar)
+# ---------------------------------------------------------------- activity (public GitHub calendars)
 MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 
 
-def fetch_contributions():
-    """Read the contribution calendar exactly as a signed-out visitor sees it. No token is used."""
-    req = urllib.request.Request(f"https://github.com/users/{GITHUB_USER}/contributions",
+def sources():
+    """Accounts whose public calendars are summed. Set CONTRIBUTION_SOURCES (comma-separated) to change it."""
+    raw = os.environ.get("CONTRIBUTION_SOURCES", "").strip()
+    return [u.strip() for u in raw.split(",") if u.strip()] or [GITHUB_USER]
+
+
+def fetch_calendar(user):
+    """Read one contribution calendar exactly as a signed-out visitor sees it. No token is used."""
+    req = urllib.request.Request(f"https://github.com/users/{user}/contributions",
                                  headers={"User-Agent": "Mozilla/5.0 (profile-readme-builder)"})
     html = urllib.request.urlopen(req, timeout=30).read().decode()
     counts = {}
     for m in re.finditer(r'<tool-tip[^>]*for="(contribution-day-component-[\d-]+)"[^>]*>([^<]*)', html):
         n = re.match(r"\s*(\d+) contributions?", unescape(m.group(2)))
         counts[m.group(1)] = int(n.group(1)) if n else 0
-    days = []
+    days = {}
     for m in re.finditer(r"<td\b[^>]*data-date=[^>]*>", html):
         tag = m.group(0)
-        d = re.search(r'data-date="([\d-]+)"', tag).group(1)
-        cid = re.search(r'id="([^"]+)"', tag).group(1)
-        lvl = int(re.search(r'data-level="(\d)"', tag).group(1))
-        days.append((date.fromisoformat(d), lvl, counts.get(cid, 0)))
+        d = date.fromisoformat(re.search(r'data-date="([\d-]+)"', tag).group(1))
+        days[d] = counts.get(re.search(r'id="([^"]+)"', tag).group(1), 0)
     if len(days) < 300:
         raise ValueError(f"only {len(days)} days parsed")
-    return sorted(days)
+    return days
+
+
+def fetch_contributions():
+    """Sum the calendars day by day. Any failure aborts, so a partial total is never published."""
+    total = {}
+    for user in sources():
+        for d, c in fetch_calendar(user).items():
+            total[d] = total.get(d, 0) + c
+    return sorted(total.items())
+
+
+def levels(days):
+    """0-4 shading from quartiles of the non-zero days, as GitHub does for a single calendar."""
+    nz = sorted(c for _, c in days if c)
+    if not nz:
+        return {d: 0 for d, _ in days}
+    q = [nz[min(len(nz) - 1, int(len(nz) * f))] for f in (.25, .5, .75)]
+    return {d: 0 if c == 0 else 1 + sum(c > t for t in q) for d, c in days}
 
 
 def activity(theme, days):
     T = THEMES[theme]
-    first, last = days[0][0], days[-1][0]
-    total = sum(c for _, _, c in days)
-    active = sum(1 for _, _, c in days if c)
-    best_day, _, best = max(days, key=lambda x: (x[2], x[0]))
+    last = days[-1][0]
+    total = sum(c for _, c in days)
+    active = sum(1 for _, c in days if c)
+    best_day, best = max(days, key=lambda x: (x[1], x[0]))
     streak, i = 0, len(days) - 1
-    if days[i][2] == 0:          # today not counted yet, so start from yesterday
+    if days[i][1] == 0:          # today not counted yet, so start from yesterday
         i -= 1
-    while i >= 0 and days[i][2] > 0:
+    while i >= 0 and days[i][1] > 0:
         streak, i = streak + 1, i - 1
 
     b = [g(0, label(PAD, 64, "activity", T)
-           + txt(W - PAD, 64, "public github contributions, last 12 months", "sans", 13, T["text_muted"], "end", TRACK_WIDE))]
+           + txt(W - PAD, 64, "github contributions, last 12 months", "sans", 13, T["text_muted"], "end", TRACK_WIDE))]
     stats = [(f"{total:,}", "contributions"), (str(active), "active days"),
              (str(best), f"busiest day · {best_day.day} {MONTHS[best_day.month-1]}"),
              (str(streak), "days in a row")]
@@ -319,48 +341,59 @@ def activity(theme, days):
     b.append(g(.08, "".join(st)))
     b.append(g(.16, f'<rect x="{PAD}" y="180" width="{W-2*PAD}" height="1" {paint(T["border"])}/>'))
 
-    weeks = (last - first).days // 7 + 1
-    pitch = (W - 2 * PAD + 3) / weeks
-    cell, gy0 = pitch - 3, 226
+    # Only months with at least one contribution, each drawn as its own small calendar.
+    lv = levels(days)
+    by_month = {}
+    for d, c in days:
+        by_month.setdefault((d.year, d.month), []).append((d, c))
+    months = [(ym, ds) for ym, ds in sorted(by_month.items()) if any(c for _, c in ds)]
+    n = len(months) or 1
+    rows_of = -(-n // 6)                      # up to 6 months per row
+    per_row = -(-n // rows_of)
+    gap = 22
+    pitch = min(26.0, (W - 2 * PAD - (per_row - 1) * gap + 4) / (per_row * 6))
+    cell = pitch - 4
+    block_w = 6 * pitch - 4
     shades = [T["secondary"]] + [(T["primary"][0], o) for o in (.3, .52, .76, 1)]
-    months, last_label = [], -9
-    for d, _, _ in days:
-        if d.day == 1:
-            wk = (d - first).days // 7
-            if wk - last_label >= 3 and wk < weeks - 1:
-                months.append(txt(PAD + wk * pitch, gy0 - 10, MONTHS[d.month - 1], "sans", 11, T["text_muted"]))
-                last_label = wk
-    cols = {}
-    for d, lvl, cnt in days:
-        wk, row = (d - first).days // 7, (d.weekday() + 1) % 7    # Sunday first, like GitHub
-        x, y = PAD + wk * pitch, gy0 + row * pitch
-        cls = ' class="pulse"' if d == last and cnt else ""
-        cols.setdefault(wk, []).append(f'<rect{cls} x="{x:.1f}" y="{y:.1f}" width="{cell:.1f}" height="{cell:.1f}" '
-                                       f'rx="2" {paint(shades[lvl])}/>')
-    grid = "".join(f'<g class="c" style="animation-delay:{.2 + wk * .012:.3f}s">{"".join(v)}</g>'
-                   for wk, v in sorted(cols.items()))
-    b.append(g(.16, "".join(months)) + grid)
+    head_h, block_h = 24, 7 * pitch - 4
+    y0 = 212
+    parts, show_year = [], len({y for (y, _), _ in months}) > 1
+    for k, ((yr, mo), ds) in enumerate(months):
+        r, c = divmod(k, per_row)
+        bx, by = PAD + c * (block_w + gap), y0 + r * (head_h + block_h + 26)
+        name = MONTHS[mo - 1] + (f" {str(yr)[2:]}" if show_year else "")
+        mtotal = sum(cnt for _, cnt in ds)
+        cells = [txt(bx, by + 12, name, "sans500", 12, T["fg"], track=TRACK),
+                 txt(bx + block_w, by + 12, f"{mtotal:,}", "sans", 11, T["text_muted"], "end")]
+        lead = (date(yr, mo, 1).weekday() + 1) % 7          # Sunday-first columns, like GitHub
+        for d, cnt in ds:
+            pos = lead + d.day - 1
+            x, y = bx + (pos // 7) * pitch, by + head_h + (pos % 7) * pitch
+            cls = ' class="pulse"' if d == last and cnt else ""
+            cells.append(f'<rect{cls} x="{x:.1f}" y="{y:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="3" {paint(shades[lv[d]])}/>')
+        parts.append(f'<g class="c" style="animation-delay:{.2 + k * .07:.2f}s">{"".join(cells)}</g>')
+    b.append("".join(parts))
 
-    ly = gy0 + 7 * pitch + 22
+    ly = y0 + rows_of * (head_h + block_h + 26) + 6
     leg = [txt(W - PAD, ly, "more", "sans", 11, T["text_muted"], "end")]
-    lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * (cell + 3)
+    lx = W - PAD - measure("more", "sans", 11) - 8 - 5 * 15
     leg.append(txt(lx - 8, ly, "less", "sans", 11, T["text_muted"], "end"))
     for k, sh in enumerate(shades):
-        leg.append(f'<rect x="{lx + k*(cell+3):.1f}" y="{ly-cell+1:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2" {paint(sh)}/>')
+        leg.append(f'<rect x="{lx + k*15:.1f}" y="{ly-11:.1f}" width="12" height="12" rx="2" {paint(sh)}/>')
     now = datetime.now(timezone.utc).date()
-    leg.append(txt(PAD, ly, f"updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
+    leg.append(txt(PAD, ly, f"active months only · updated {now.day} {MONTHS[now.month-1]} {now.year}", "sans", 11, T["text_muted"]))
     b.append(g(.3, "".join(leg)))
 
-    css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .5s ease-out both}"
-    aria = (f"Public GitHub activity for the last 12 months: {total} contributions over {active} active days. "
-            f"Busiest day {best_day.isoformat()} with {best}. Current streak {streak} days.")
+    css = "@keyframes fi{from{opacity:0}to{opacity:1}}.c{animation:fi .6s ease-out both}"
+    aria = (f"GitHub activity for the last 12 months, showing active months only: {total} contributions over "
+            f"{active} active days. Busiest day {best_day.isoformat()} with {best}. Current streak {streak} days.")
     svg("activity", theme, int(ly + 40), "".join(b), aria, ["serif", "sans", "sans500"], css)
-
 
 try:
     DAYS = fetch_contributions()
 except Exception as exc:  # keep the last good activity images rather than publishing a broken one
-    print(f"activity: skipped, could not read public contributions ({exc})", file=sys.stderr)
+    # Only the error type is printed, so account names never reach the public run logs.
+    print(f"activity: skipped, could not read a contribution calendar ({type(exc).__name__})", file=sys.stderr)
     DAYS = None
 
 for th in THEMES:

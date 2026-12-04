@@ -27,6 +27,8 @@ jobs:
           python-version: "3.12"
       - run: pip install fonttools==4.60.2 brotli==1.2.1
       - run: python scripts/build_profile.py
+        env:
+          CONTRIBUTION_SOURCES: ${{ secrets.CONTRIBUTION_SOURCES }}
       - name: Commit if the images changed
         run: |
           git add assets/profile
